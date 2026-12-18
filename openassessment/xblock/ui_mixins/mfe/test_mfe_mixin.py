@@ -26,6 +26,7 @@ from openassessment.xblock.apis.submissions.errors import (
     DeleteNotAllowed,
     DraftSaveException,
     EmptySubmissionError,
+    FileChangeAfterSubmissionException,
     MultipleSubmissionsException,
     OnlyOneFileAllowedException,
     StudioPreviewException,
@@ -34,6 +35,7 @@ from openassessment.xblock.apis.submissions.errors import (
     UnsupportedFileTypeException
 )
 from openassessment.xblock.apis.submissions.file_api import FileAPI
+from openassessment.xblock.apis.submissions.submissions_api import SubmissionAPI
 from openassessment.xblock.test.base import SubmissionTestMixin, XBlockHandlerTestCase, scenario
 from openassessment.xblock.test.test_staff_area import NullUserService, UserStateService
 from openassessment.xblock.test.test_submission import COURSE_ID, setup_mock_team
@@ -752,6 +754,13 @@ class FileUploadTest(MFEHandlersTestBase):
         assert_error_response(resp, 500, error_codes.INTERNAL_EXCEPTION, str(error))
 
     @scenario("data/basic_scenario.xml")
+    def test_file_upload_after_submission(self, xblock):
+        error = FileChangeAfterSubmissionException()
+        with self._mock_submissions_actions(**{'append_file_data.side_effect': error}):
+            resp = self.request_upload_files(xblock, self.VALID_FILE_UPLOAD_PAYLOAD)
+        assert_error_response(resp, 400, error_codes.INACCESSIBLE_STEP)
+
+    @scenario("data/basic_scenario.xml")
     def test_file_not_added_error(self, xblock):
         with self._mock_submissions_actions(**{'append_file_data.return_value': []}):
             resp = self.request_upload_files(xblock, self.VALID_FILE_UPLOAD_PAYLOAD)
@@ -837,6 +846,12 @@ class FileDeleteTest(MFEHandlersTestBase):
         assert_error_response(resp, 400, error_codes.DELETE_NOT_ALLOWED)
 
     @scenario("data/basic_scenario.xml")
+    def test_delete_file_after_submission(self, xblock):
+        with self._mock_remove_uploaded_file(side_effect=FileChangeAfterSubmissionException()):
+            resp = self.request_delete_file(xblock)
+        assert_error_response(resp, 400, error_codes.INACCESSIBLE_STEP)
+
+    @scenario("data/basic_scenario.xml")
     def test_file_upload_error(self, xblock):
         error = FileUploadError('oh no!!!!')
         with self._mock_remove_uploaded_file(side_effect=error):
@@ -905,6 +920,16 @@ class FileCallbackTests(MFEHandlersTestBase):
         assert resp.status_code == 200
         mock_get_download_url.assert_not_called()
         mock_delete_file.assert_called_once_with(4)
+
+    @ddt.data(True, False)
+    @scenario("data/basic_scenario.xml")
+    def test_callback_after_submission_keeps_file(self, xblock, upload_succeeded):
+        with patch.object(SubmissionAPI, 'has_submitted', new_callable=PropertyMock, return_value=True):
+            with self._mock_get_download_url(return_value=None):
+                with self._mock_delete_uploaded_file() as mock_delete_file:
+                    resp = self.request_file_callback(xblock, {'success': upload_succeeded, 'fileIndex': 0})
+        assert_error_response(resp, 400, error_codes.INACCESSIBLE_STEP)
+        mock_delete_file.assert_not_called()
 
 
 AssessMocks = namedtuple('AssessMocks', ['self', 'training', 'peer'])

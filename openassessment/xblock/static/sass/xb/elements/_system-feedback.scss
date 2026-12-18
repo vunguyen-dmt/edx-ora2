@@ -95,6 +95,14 @@
     }
   }
 
+  // A response pane in error because a submitted file is missing still holds the action
+  // error boxes (e.g. "We could not reset your response"): keep each hidden until its
+  // own container reports an error.
+  .has--missing-files .step__actions:not(.has--error) .message--error {
+    display: none;
+    opacity: 0.0;
+  }
+
   // TYPE: inline message
   .message--inline {
     padding: ($baseline-v/2) ($baseline-h/2);

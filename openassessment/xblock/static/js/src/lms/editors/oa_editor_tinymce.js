@@ -102,6 +102,15 @@
       }
 
       /**
+       Stop the learner from editing the response.
+       * */
+      setReadOnly() {
+        this.editorInstances.forEach(editor => {
+          editor.mode.set('readonly');
+        });
+      }
+
+      /**
        Set the response texts.
        Retrieve the response texts.
        Args:

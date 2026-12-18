@@ -68,11 +68,23 @@ export class ResponseView {
      * */
     load(usageID) {
       const view = this;
+      this.renderResponseStep(usageID).fail(() => {
+        view.baseView.showLoadError('response');
+      });
+    }
+
+    /**
+     Request the response step from the server and replace the current one with it.
+
+     Returns: promise that fails when the step could not be loaded.
+     * */
+    renderResponseStep(usageID) {
+      const view = this;
       const stepID = '.step--response';
       const focusID = `[id='oa_response_${usageID}']`;
 
       view.isRendering = true;
-      this.server.render('submission').done(
+      return this.server.render('submission').done(
         (html) => {
           // Load the HTML and install event handlers
           $(stepID, view.element).replaceWith(html);
@@ -89,9 +101,7 @@ export class ResponseView {
             view.dateFactory.apply();
           });
         },
-      ).fail(() => {
-        view.baseView.showLoadError('response');
-      });
+      );
     }
 
     /**
@@ -617,7 +627,14 @@ export class ResponseView {
       const usageID = baseView.getUsageID();
       const view = this;
 
-      this.load(usageID);
+      // The response is submitted: the editing step on screen no longer applies,
+      // whether or not the submitted view below can be loaded.
+      this.disableResponseEditing();
+      this.renderResponseStep(usageID).fail(() => {
+        view.renderResponseStep(usageID).fail(() => {
+          view.showSubmittedButNotLoaded();
+        });
+      });
       baseView.loadAssessmentModules(usageID);
 
       view.announceStatus = true;
@@ -625,6 +642,37 @@ export class ResponseView {
       // Disable the "unsaved changes" warning if the user
       // tries to navigate to another page.
       baseView.unsavedWarningEnabled(false, this.UNSAVED_WARNING_KEY);
+    }
+
+    /**
+     Stop all editing in the response step: autosave, the response editor, file
+     selection, upload, delete, save and submit.
+     * */
+    disableResponseEditing() {
+      this.setAutoSaveEnabled(false);
+      this.responseEditorController.setReadOnly();
+      $('.step--response .ui-slidable__content', this.element)
+        .find('input, textarea, select, button')
+        .prop('disabled', true);
+    }
+
+    /**
+     Tell the learner the response was submitted although the submitted view could not
+     be loaded, so the step on screen is out of date.
+     * */
+    showSubmittedButNotLoaded() {
+      const notice = $(
+        '<div class="step__message message message--inline message--warning" role="alert">'
+        + '<h5 class="message__title"></h5>'
+        + '<div class="message__content"><p></p></div>'
+        + '</div>',
+      );
+      notice.find('.message__title').text(gettext('Your response has been submitted'));
+      notice.find('.message__content p').text(
+        gettext('This page could not show your submitted response. Reload the page to see it.'),
+      );
+      $('.step--response .wrapper--step__content', this.element).prepend(notice);
+      this.isRendering = false;
     }
 
     /**

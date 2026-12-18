@@ -1,0 +1,20 @@
+{% load i18n %}
+{% if has_missing_submitted_files %}
+<div class="has--error">
+    <div class="step__message message message--inline message--error" role="alert">
+        <h5 class="message__title">{% trans "Your teacher cannot see your file" %}</h5>
+        <div class="message__content">
+            {% if missing_submitted_file_names %}
+                {% blocktrans with file_names=missing_submitted_file_names %}These submitted files could not be found: {{ file_names }}.{% endblocktrans %}
+            {% else %}
+                {% trans "This assignment requires a file, but your submission has no file." %}
+            {% endif %}
+            {% if allow_learner_resubmissions %}
+                {% trans 'Use "Reset response and submit again" below and upload your file again.' %}
+            {% else %}
+                {% trans "Please contact your instructor." %}
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endif %}

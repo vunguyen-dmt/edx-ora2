@@ -7,6 +7,7 @@ from django.core.exceptions import ObjectDoesNotExist
 from openedx_filters.learning.filters import ORASubmissionViewRenderStarted
 from xblock.exceptions import NoSuchServiceError
 
+from openassessment.data import OraSubmissionAnswerFactory
 from openassessment.xblock.utils.data_conversion import (
     create_submission_dict,
     list_to_conversational_format,
@@ -102,6 +103,51 @@ def get_submission_path(submission_info):
     return full_paths["default"]
 
 
+def get_submitted_files_context(student_submission, file_upload_response):
+    """
+    List the files of a submission the way the grading app lists them
+    (``OraSubmissionAnswer.get_file_uploads(generate_urls=True)``, as in
+    ``StaffGraderMixin.get_submission_info``), and name the files the grading app shows
+    without a link, so the learner can be warned that the teacher cannot see them.
+
+    No storage lookup is added: the draft files are looked up the same way when this is not used.
+
+    Args:
+        student_submission (dict): the learner's submission, as returned by the submissions API.
+        file_upload_response (str): "required", "optional" or None.
+
+    Returns:
+        dict: ``file_urls`` and ``team_file_urls`` for the file list template,
+        ``missing_submitted_file_names`` (str, empty when no file is missing),
+        ``is_required_file_missing`` (bool, a file is required but the submission has none) and
+        ``has_missing_submitted_files`` (bool, either of the two: the learner must be warned).
+    """
+    answer = OraSubmissionAnswerFactory.parse_submission_raw_answer(student_submission["answer"])
+    file_urls = []
+    missing_file_names = []
+    for submitted_file in answer.get_file_uploads(generate_urls=True):
+        is_missing = not submitted_file.url
+        file_urls.append({
+            "download_url": submitted_file.url or "",
+            "description": submitted_file.description,
+            "name": submitted_file.name,
+            "size": submitted_file.size,
+            "show_delete_button": False,
+            "is_missing": is_missing,
+        })
+        if is_missing:
+            missing_file_names.append(submitted_file.name)
+
+    is_required_file_missing = file_upload_response == "required" and not file_urls
+    return {
+        "file_urls": file_urls,
+        "team_file_urls": [],
+        "missing_submitted_file_names": ", ".join(missing_file_names),
+        "is_required_file_missing": is_required_file_missing,
+        "has_missing_submitted_files": bool(missing_file_names) or is_required_file_missing,
+    }
+
+
 def get_team_submission_context(config):
     """
     Populate the passed context object with team info, including a set of students on
@@ -183,9 +229,20 @@ def get_submission_context(config, submission_info):
     # Below here we determine submission status and template
     submission_context = {}
     team_submission_context = {}
-    file_urls = submission_info.files.uploaded_files
-    if file_urls:
-        submission_context.update(file_urls)
+
+    # Once a response is submitted, list the files of the submission itself, as the grading app
+    # lists them, so the learner sees what the teacher sees. A team submission holds the files of
+    # all members. Before that, and for cancelled responses, list the files of the draft.
+    shows_submitted_files = bool(
+        response_config["file_upload_type"]
+        and submission_info.has_submitted
+        and not submission_info.has_been_cancelled
+    )
+    if not shows_submitted_files:
+        file_urls = submission_info.files.uploaded_files
+        if file_urls:
+            submission_context.update(file_urls)
+    student_submission = None
 
     # Determine if the student can resubmit their response
     if submission_info.has_submitted:
@@ -239,6 +296,12 @@ def get_submission_context(config, submission_info):
         # Get workflow context
         workflow_context["peer_incomplete"] = submission_info.peer_step_incomplete
         workflow_context["self_incomplete"] = submission_info.self_step_incomplete
+
+    if shows_submitted_files and student_submission is not None:
+        submission_context.update(
+            get_submitted_files_context(student_submission, response_config["file_upload_response"])
+        )
+        submission_context["lists_submitted_team_files"] = submission_info.is_team_assignment
 
     # Assemble context
     context = {

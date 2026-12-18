@@ -34,6 +34,7 @@ from openassessment.xblock.apis.submissions.errors import (
     DeleteNotAllowed,
     DraftSaveException,
     EmptySubmissionError,
+    FileChangeAfterSubmissionException,
     MultipleSubmissionsException,
     OnlyOneFileAllowedException,
     StudioPreviewException,
@@ -197,6 +198,8 @@ class LegacyHandlersMixin:
                 self.config_data,
                 self.submission_data,
             )
+        except FileChangeAfterSubmissionException:
+            return {'success': False, 'msg': self._file_change_after_submission_message()}
         except FileUploadError:
             return {
                 'success': False,
@@ -221,6 +224,8 @@ class LegacyHandlersMixin:
                 self.config_data,
                 self.submission_data,
             )
+        except FileChangeAfterSubmissionException:
+            return {"success": False, "msg": self._file_change_after_submission_message()}
         except OnlyOneFileAllowedException:
             return {
                 "success": False,
@@ -255,10 +260,17 @@ class LegacyHandlersMixin:
         file_index = _safe_read_file_index(data, -1)
         try:
             submissions_actions.remove_uploaded_file(file_index, self.config_data, self.submission_data, )
+        except FileChangeAfterSubmissionException:
+            return {'success': False, 'msg': self._file_change_after_submission_message()}
         except (FileUploadError, DeleteNotAllowed):
             return {'success': False}
         else:
             return {'success': True}
+
+    def _file_change_after_submission_message(self):
+        return self.config_data.translate(
+            "Your response has already been submitted. Files can no longer be changed."
+        )
 
     # Assessments
     @XBlock.json_handler

@@ -17,6 +17,7 @@ from openassessment.xblock.apis.submissions.errors import (
     EmptySubmissionError,
     NoTeamToCreateSubmissionForError,
     DraftSaveException,
+    FileChangeAfterSubmissionException,
     OnlyOneFileAllowedException,
     SubmissionFileMissingException,
     SubmissionValidationException,
@@ -182,9 +183,21 @@ def create_submission(
         block_submission_data,
         block_workflow_data
 ):
-    """Creates submission for the submitted assessment response or a list for a team assessment."""
+    """
+    Creates submission for the submitted assessment response or a list for a team assessment.
+
+    The submission and its workflow are created while the learner's StudentItem row is locked,
+    after checking that the learner has no active submission. ``has_submitted`` alone cannot stop a
+    second, concurrent submit: it reads the learner's ``submission_uuid``, which the first request
+    only saves when its handler returns, so both requests would create a submission and the
+    graders would see two. Under the lock the second request waits, finds the first submission
+    and raises MultipleSubmissionsException. Reset submissions are soft-deleted (status "D") and
+    hidden by ``Submission.objects``, so resubmission after a reset is unaffected.
+    """
     # Import is placed here to avoid model import at project startup.
+    from django.db import transaction
     from submissions import api
+    from submissions.models import StudentItem
 
     # Serialize the submission
     submission_dict = prepare_submission_for_serialization(submission_data)
@@ -198,9 +211,14 @@ def create_submission(
     if block_submission_data.submission_is_empty(submission_dict):
         raise EmptySubmissionError
 
-    # Create submission
-    submission = api.create_submission(student_item_dict, submission_dict)
-    block_workflow_data.create_workflow(submission["uuid"])
+    # Create submission and workflow under the learner's lock. The submit handler runs outside a
+    # request transaction, so leaving this block commits and releases the lock.
+    with transaction.atomic():
+        locked_student_item, _ = StudentItem.objects.select_for_update().get_or_create(**student_item_dict)
+        if Submission.objects.filter(student_item=locked_student_item).exists():
+            raise MultipleSubmissionsException()
+        submission = api.create_submission(student_item_dict, submission_dict)
+        block_workflow_data.create_workflow(submission["uuid"])
 
     # Set student submission_uuid
     block_config_data._block.submission_uuid = submission["uuid"]  # pylint: disable=protected-access
@@ -244,7 +262,14 @@ def create_team_submission(
         block_submission_data,
         block_workflow_data
 ):
-    """A student submitting for a team should generate matching submissions for every member of the team."""
+    """
+    A student submitting for a team should generate matching submissions for every member of the team.
+
+    The submissions and the team workflow are created while the StudentItem rows of all team members
+    are locked, after checking that the team has no active submission. Without the lock, two teammates
+    submitting at the same time could both pass that check and the graders would see the team twice.
+    The rows are locked in sorted order so that two such requests cannot deadlock.
+    """
 
     if not block_config_data.has_team:
         student_id = student_item_dict["student_id"]
@@ -254,7 +279,9 @@ def create_team_submission(
         raise NoTeamToCreateSubmissionForError(msg)
 
     # Import is placed here to avoid model import at project startup.
+    from django.db import transaction
     from submissions import team_api
+    from submissions.models import StudentItem, TeamSubmission
 
     team_info = block_config_data.get_team_info()
 
@@ -274,16 +301,29 @@ def create_team_submission(
     user = block_config_data.get_real_user(submitter_anonymous_user_id)
 
     anonymous_student_ids = block_config_data.get_anonymous_user_ids_for_team()
-    submission = team_api.create_submission_for_team(
-        block_config_data.course_id,
-        student_item_dict["item_id"],
-        team_info["team_id"],
-        user.id,
-        anonymous_student_ids,
-        submission_dict,
-    )
 
-    block_workflow_data.create_team_workflow(submission["team_submission_uuid"])
+    # Create submissions and workflow under the team's lock. The submit handler runs outside a
+    # request transaction, so leaving this block commits and releases the lock.
+    with transaction.atomic():
+        for member_student_id in sorted(anonymous_student_ids):
+            StudentItem.objects.select_for_update().get_or_create(
+                **{**student_item_dict, "student_id": member_student_id}
+            )
+        if TeamSubmission.objects.filter(
+                course_id=block_config_data.course_id,
+                item_id=student_item_dict["item_id"],
+                team_id=team_info["team_id"],
+        ).exists():
+            raise MultipleSubmissionsException()
+        submission = team_api.create_submission_for_team(
+            block_config_data.course_id,
+            student_item_dict["item_id"],
+            team_info["team_id"],
+            user.id,
+            anonymous_student_ids,
+            submission_dict,
+        )
+        block_workflow_data.create_team_workflow(submission["team_submission_uuid"])
 
     # Emit analytics event...
     block_config_data.publish_event(
@@ -348,7 +388,12 @@ def append_file_data(file_data, block_config, submission_info):
             'name': (str)
             'size': (int)
         })
+
+    Raises:
+        FileChangeAfterSubmissionException: the response was already submitted.
     """
+    if submission_info.has_submitted:
+        raise FileChangeAfterSubmissionException()
     try:
         new_files = submission_info.files.file_manager.append_uploads(*file_data)
     except FileUploadError as exc:
@@ -373,7 +418,12 @@ def append_file_data(file_data, block_config, submission_info):
 def remove_uploaded_file(file_index, block_config, submission_info):
     """
     Removes uploaded user file.
+
+    Raises:
+        FileChangeAfterSubmissionException: the response was already submitted.
     """
+    if submission_info.has_submitted:
+        raise FileChangeAfterSubmissionException()
     file_key = submission_info.files.get_file_key(file_index)
     if not submission_info.files.can_delete_file(file_index):
         raise DeleteNotAllowed()
@@ -410,7 +460,11 @@ def get_upload_url(content_type, file_name, file_index, block_config, submission
     Returns:
         A URL to be used to upload content associated with this submission.
 
+    Raises:
+        FileChangeAfterSubmissionException: the response was already submitted.
     """
+    if submission_info.has_submitted:
+        raise FileChangeAfterSubmissionException()
     if not block_config.allow_multiple_files:
         if submission_info.files.has_any_file_in_upload_space():
             raise OnlyOneFileAllowedException()

@@ -19,6 +19,7 @@ from openassessment.xblock.apis.submissions.errors import (
     DeleteNotAllowed,
     DraftSaveException,
     EmptySubmissionError,
+    FileChangeAfterSubmissionException,
     MultipleSubmissionsException,
     OnlyOneFileAllowedException,
     StudioPreviewException,
@@ -204,6 +205,8 @@ class MfeMixin:
                 self.config_data,
                 self.submission_data,
             )
+        except FileChangeAfterSubmissionException as e:
+            raise OraApiException(400, error_codes.INACCESSIBLE_STEP) from e
         except DeleteNotAllowed as e:
             raise OraApiException(400, error_codes.DELETE_NOT_ALLOWED) from e
         except FileUploadError as e:
@@ -230,6 +233,8 @@ class MfeMixin:
                 self.config_data,
                 self.submission_data,
             )
+        except FileChangeAfterSubmissionException as e:
+            raise OraApiException(400, error_codes.INACCESSIBLE_STEP) from e
         except FileUploadError as e:
             raise OraApiException(500, error_codes.INTERNAL_EXCEPTION, str(e)) from e
 
@@ -269,6 +274,11 @@ class MfeMixin:
         if not serializer.is_valid():
             raise OraApiException(400, error_codes.INCORRECT_PARAMETERS, serializer.errors)
         fileIndex = serializer.validated_data['fileIndex']
+
+        # This handler deletes file entries itself, without submissions_actions, so it needs
+        # its own guard: after submission it must never remove a file the submission points at.
+        if self.submission_data.has_submitted:
+            raise OraApiException(400, error_codes.INACCESSIBLE_STEP)
 
         if not serializer.validated_data['success']:
             self.submission_data.files.delete_uploaded_file(fileIndex)

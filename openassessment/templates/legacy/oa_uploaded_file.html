@@ -11,7 +11,7 @@
     {% endif %}
 
     <div class="{{ class_prefix }}__display__file {% if not file_urls %}is--hidden{% endif %} submission__{{ file_upload_type }}__upload" data-upload-type="{{ file_upload_type }}">
-        {% if file_urls %}
+        {% if file_urls and not lists_submitted_team_files %}
           <h5 class="submission__answer__part__text__title">
             {% trans "Files that were uploaded by you:" %}
           </h5>
@@ -40,6 +40,10 @@
                         Delete File
                     </button>
                 {% endif %}
+            {% elif file.is_missing %}
+                <span class="submission__answer__file submission__answer__file--missing">
+                    {{ file.name }} ({% trans "File not found" %})
+                </span>
             {% endif %}
             </div>
         {% endfor %}

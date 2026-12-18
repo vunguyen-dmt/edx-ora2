@@ -244,7 +244,7 @@ export class BaseView {
             $panel.slideUp();
             $toggleButton.attr('aria-expanded', 'false');
             $container.removeClass('is--showing');
-          } else if (!$container.hasClass('has--error')
+          } else if ((!$container.hasClass('has--error') || $container.hasClass('has--missing-files'))
                     && !$container.hasClass('is--empty')
                     && !$container.hasClass('is--unavailable')) {
             $panel.slideDown();

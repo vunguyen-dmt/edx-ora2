@@ -2533,3 +2533,39 @@ msgid ""
 msgstr ""
 "Các tệp sau chưa được tải lên thành công và đã bị gỡ khỏi câu trả lời của "
 "bạn: {file_names}. Vui lòng tải các tệp này lên lại rồi gửi lại câu trả lời."
+
+#: xblock/ui_mixins/legacy/handlers_mixin.py
+msgid "Your response has already been submitted. Files can no longer be changed."
+msgstr "Câu trả lời của bạn đã được gửi. Không thể thay đổi tệp nữa."
+
+#: templates/legacy/oa_uploaded_file.html
+msgid "File not found"
+msgstr "Không tìm thấy tệp"
+
+#: templates/legacy/oa_submitted_files_missing_alert.html
+msgid "Your teacher cannot see your file"
+msgstr "Giảng viên không thể xem tệp của bạn"
+
+#: templates/legacy/oa_submitted_files_missing_alert.html
+#, python-format
+msgid "These submitted files could not be found: %(file_names)s."
+msgstr "Không tìm thấy các tệp đã nộp sau: %(file_names)s."
+
+#: templates/legacy/oa_submitted_files_missing_alert.html
+msgid "This assignment requires a file, but your submission has no file."
+msgstr "Bài tập này yêu cầu nộp tệp, nhưng bài nộp của bạn không có tệp nào."
+
+#: templates/legacy/oa_submitted_files_missing_alert.html
+msgid ""
+"Use \"Reset response and submit again\" below and upload your file again."
+msgstr ""
+"Hãy dùng nút \"Đặt lại phản hồi và gửi lại\" bên dưới để tải tệp lên lại."
+
+#: templates/legacy/oa_submitted_files_missing_alert.html
+msgid "Please contact your instructor."
+msgstr "Vui lòng liên hệ giảng viên của bạn."
+
+#: templates/legacy/response/oa_response_graded.html
+#: templates/legacy/response/oa_response_submitted.html
+msgid "Your Team's Submitted Files"
+msgstr "Tệp đã nộp của nhóm bạn"

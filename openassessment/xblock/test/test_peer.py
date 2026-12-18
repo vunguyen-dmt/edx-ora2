@@ -161,6 +161,7 @@ class TestPeerAssessment(XBlockHandlerTestCase, SubmissionTestMixin):
 
         # Create a submission for the scorer (required before assessing another student)
         another_student = copy.deepcopy(student_item)
+        another_student["student_id"] = "Another"
         another_submission = self.create_test_submission(xblock, student_item=another_student)
 
         assessment = self.ASSESSMENT

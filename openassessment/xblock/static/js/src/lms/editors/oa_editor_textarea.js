@@ -27,6 +27,13 @@
       }
 
       /**
+       Stop the learner from editing the response.
+      * */
+      setReadOnly() {
+        this.elements.prop('disabled', true);
+      }
+
+      /**
        Set the response texts.
       Retrieve the response texts.
 

@@ -4,7 +4,7 @@ Test submission to the OpenAssessment XBlock.
 
 import datetime as dt
 import json
-from unittest.mock import ANY, Mock, call, patch
+from unittest.mock import ANY, Mock, PropertyMock, call, patch
 from testfixtures import LogCapture
 import pytz
 
@@ -29,6 +29,7 @@ from openassessment.workflow import (
     api as workflow_api,
     team_api as team_workflow_api
 )
+from openassessment.workflow.errors import AssessmentWorkflowInternalError
 from openassessment.xblock.apis.submissions import submissions_actions
 from openassessment.xblock.utils.data_conversion import create_submission_dict, prepare_submission_for_serialization
 from openassessment.xblock.openassessmentblock import OpenAssessmentBlock
@@ -150,6 +151,143 @@ class SubmissionTest(SubmissionXBlockHandlerTestCase, SubmissionTestMixin):
         self.assertTrue(resp[0])
         self.assertEqual(xblock.file_manager.get_uploads()[0].name, 'essay.pdf')
 
+    @scenario('data/file_upload_scenario.xml', user_id='Bob')
+    @patch('openassessment.fileupload.api.remove_file')
+    @patch('openassessment.xblock.apis.submissions.submissions_actions.file_upload_api.get_download_url')
+    def test_files_cannot_change_after_submission(self, xblock, mock_get_download_url, mock_remove_file):
+        """
+        A page that still shows the response editor after the response was submitted
+        must not be able to delete or add files: the submission keeps pointing at the
+        submitted file, so deleting it leaves the graders with no file.
+        """
+        xblock.file_manager.append_uploads({'description': 'my essay', 'name': 'essay.pdf', 'size': 100})
+        mock_get_download_url.return_value = 'https://example.com/essay.pdf'
+        resp = self.request(xblock, 'submit', self.SUBMISSION, response_format='json')
+        self.assertTrue(resp[0])
+        expected_message = 'Your response has already been submitted. Files can no longer be changed.'
+
+        resp = self.request(xblock, 'remove_uploaded_file', json.dumps({'filenum': 0}), response_format='json')
+        self.assertFalse(resp['success'])
+        self.assertEqual(resp['msg'], expected_message)
+
+        file_metadata = {'fileMetadata': [{'description': 'again', 'fileName': 'essay.pdf', 'fileSize': 100}]}
+        resp = self.request(xblock, 'save_files_descriptions', json.dumps(file_metadata), response_format='json')
+        self.assertFalse(resp['success'])
+        self.assertEqual(resp['msg'], expected_message)
+
+        upload_request = {'contentType': 'application/pdf', 'filename': 'essay.pdf', 'filenum': 1}
+        resp = self.request(xblock, 'upload_url', json.dumps(upload_request), response_format='json')
+        self.assertFalse(resp['success'])
+        self.assertEqual(resp['msg'], expected_message)
+
+        mock_remove_file.assert_not_called()
+        uploads = xblock.file_manager.get_uploads(include_deleted=True)
+        self.assertEqual([(upload.index, upload.name) for upload in uploads], [(0, 'essay.pdf')])
+
+    def _submit_with_one_file(self, xblock):
+        """ Submit a text response with one uploaded file that the submit-time check finds in storage. """
+        xblock.file_manager.append_uploads({'description': 'my essay', 'name': 'essay.pdf', 'size': 100})
+        with patch(
+            'openassessment.xblock.apis.submissions.submissions_actions.file_upload_api.get_download_url',
+            return_value='https://example.com/submitted-essay.pdf',
+        ):
+            resp = self.request(xblock, 'submit', self.SUBMISSION, response_format='json')
+        self.assertTrue(resp[0])
+
+    def _render_submitted_view(self, xblock, submitted_file_url, allows_resubmission):
+        """ Render the response step, with the grading app's link lookup returning ``submitted_file_url``. """
+        # The lookup differs for submissions with one file and with several files.
+        with patch('openassessment.data.get_download_url_2', return_value=submitted_file_url), \
+                patch('openassessment.data.get_download_url', return_value=submitted_file_url):
+            with patch(
+                'openassessment.xblock.ui_mixins.legacy.views.submission.allow_resubmission',
+                return_value=allows_resubmission,
+            ):
+                return self.request(xblock, 'render_submission', json.dumps({})).decode('utf-8')
+
+    def assert_response_pane_in_error(self, html):
+        """ The pane opens in the Error state, so the learner sees the alert without clicking. """
+        self.assertIn('has--error has--missing-files is--showing', html)
+        self.assertNotIn('is--initially--collapsed', html)
+        self.assertIn('fa-exclamation-triangle', html)
+        self.assertNotIn('<span class="copy">Complete</span>', html)
+
+    @scenario('data/file_upload_scenario.xml', user_id='Bob')
+    def test_submitted_view_lists_submitted_file(self, xblock):
+        self._submit_with_one_file(xblock)
+
+        html = self._render_submitted_view(xblock, 'https://example.com/submitted-essay.pdf', False)
+
+        self.assertIn('href="https://example.com/submitted-essay.pdf"', html)
+        self.assertNotIn('Your teacher cannot see your file', html)
+        self.assertIn('is--complete is--initially--collapsed', html)
+        self.assertNotIn('has--error', html)
+        self.assertIn('<span class="copy">Complete</span>', html)
+
+    @scenario('data/file_upload_scenario.xml', user_id='Bob')
+    def test_submitted_view_alerts_missing_file_with_resubmission(self, xblock):
+        self._submit_with_one_file(xblock)
+
+        html = self._render_submitted_view(xblock, '', True)
+
+        self.assertIn('Your teacher cannot see your file', html)
+        self.assertIn('These submitted files could not be found: essay.pdf.', html)
+        self.assertIn('essay.pdf (File not found)', html)
+        self.assertIn('Use "Reset response and submit again" below', html)
+        self.assertNotIn('Please contact your instructor.', html)
+        self.assert_response_pane_in_error(html)
+
+    @scenario('data/file_upload_scenario.xml', user_id='Bob')
+    def test_submitted_view_alerts_missing_file_without_resubmission(self, xblock):
+        self._submit_with_one_file(xblock)
+
+        html = self._render_submitted_view(xblock, '', False)
+
+        self.assertIn('These submitted files could not be found: essay.pdf.', html)
+        self.assertIn('Please contact your instructor.', html)
+        self.assertNotIn('Reset response and submit again" below', html)
+        self.assert_response_pane_in_error(html)
+
+    @scenario('data/file_upload_scenario.xml', user_id='Bob')
+    def test_graded_view_alerts_missing_file(self, xblock):
+        self._submit_with_one_file(xblock)
+
+        with patch(
+            'openassessment.xblock.apis.submissions.submissions_api.SubmissionAPI.has_received_final_grade',
+            new_callable=PropertyMock,
+            return_value=True,
+        ):
+            html = self._render_submitted_view(xblock, '', False)
+
+        self.assertIn('These submitted files could not be found: essay.pdf.', html)
+        self.assertIn('Please contact your instructor.', html)
+        self.assert_response_pane_in_error(html)
+
+    @scenario('data/file_upload_scenario.xml', user_id='Bob')
+    def test_submitted_view_alerts_required_file_absent(self, xblock):
+        xblock.file_upload_response = 'required'
+        resp = self.request(xblock, 'submit', self.SUBMISSION, response_format='json')
+        self.assertTrue(resp[0])
+
+        html = self._render_submitted_view(xblock, '', False)
+
+        self.assertIn('This assignment requires a file, but your submission has no file.', html)
+        self.assert_response_pane_in_error(html)
+
+    @scenario('data/file_upload_scenario.xml', user_id='Bob')
+    def test_submitted_view_escapes_missing_file_name(self, xblock):
+        xblock.file_manager.append_uploads({'description': 'd', 'name': '<script>x</script>.pdf', 'size': 100})
+        with patch(
+            'openassessment.xblock.apis.submissions.submissions_actions.file_upload_api.get_download_url',
+            return_value='https://example.com/file.pdf',
+        ):
+            self.request(xblock, 'submit', self.SUBMISSION, response_format='json')
+
+        html = self._render_submitted_view(xblock, '', False)
+
+        self.assertNotIn('<script>x</script>', html)
+        self.assertIn('&lt;script&gt;x&lt;/script&gt;.pdf', html)
+
     @scenario('data/basic_scenario.xml', user_id='Bob')
     def test_submit_answer_too_long(self, xblock):
         # Maximum answer length is 100K, once the answer has been JSON-encoded
@@ -177,6 +315,56 @@ class SubmissionTest(SubmissionXBlockHandlerTestCase, SubmissionTestMixin):
         self.assertFalse(resp[0])
         self.assertEqual(resp[1], "ENOMULTI")
         self.assertIsNotNone(resp[2])
+
+    @scenario('data/basic_scenario.xml', user_id='Bob')
+    def test_submit_refused_when_active_submission_exists_but_state_has_none(self, xblock):
+        """
+        A second submit that started before the first one saved the learner state sees no
+        submission_uuid; the check under the student item lock must still refuse it.
+        """
+        student_item_dict = xblock.get_student_item_dict()
+        sub_api.create_submission(student_item_dict, {'parts': [{'text': 'first'}, {'text': 'first'}]})
+        self.assertIsNone(xblock.submission_uuid)
+
+        resp = self.request(xblock, 'submit', self.SUBMISSION, response_format='json')
+
+        self.assertFalse(resp[0])
+        self.assertEqual(resp[1], 'ENOMULTI')
+        self.assertEqual(len(sub_api.get_submissions(student_item_dict)), 1)
+        self.assertIsNone(xblock.submission_uuid)
+
+    @scenario('data/basic_scenario.xml', user_id='Bob')
+    def test_submit_allowed_after_previous_submission_was_reset(self, xblock):
+        student_item_dict = xblock.get_student_item_dict()
+        sub_api.create_submission(student_item_dict, {'parts': [{'text': 'first'}, {'text': 'first'}]})
+        sub_api.reset_score(
+            student_item_dict['student_id'],
+            student_item_dict['course_id'],
+            student_item_dict['item_id'],
+            clear_state=True,
+        )
+
+        resp = self.request(xblock, 'submit', self.SUBMISSION, response_format='json')
+
+        self.assertTrue(resp[0])
+        submissions = sub_api.get_submissions(student_item_dict)
+        self.assertEqual(len(submissions), 1)
+        self.assertEqual(submissions[0]['uuid'], xblock.submission_uuid)
+
+    @scenario('data/grade_scenario_staff_only.xml', user_id='Bob')
+    @patch('openassessment.xblock.apis.submissions.submissions_actions.send_staff_notification')
+    def test_submit_announces_submission_once(self, xblock, mock_send_staff_notification):
+        resp = self.request(xblock, 'submit', self.SUBMISSION, response_format='json')
+
+        self.assertTrue(resp[0])
+        mock_send_staff_notification.assert_called_once()
+        create_events = [
+            published_call for published_call in self.runtime.publish.call_args_list
+            if published_call.args[1] == 'openassessmentblock.create_submission'
+        ]
+        self.assertEqual(len(create_events), 1)
+        self.assertEqual(create_events[0].args[2]['submission_uuid'], xblock.submission_uuid)
+        self.assertIsNotNone(workflow_api.get_workflow_for_submission(xblock.submission_uuid, {}, {}))
 
     @scenario('data/basic_scenario.xml', user_id='Bob')
     @patch.object(sub_api, 'create_submission')
@@ -579,6 +767,98 @@ class SubmissionTest(SubmissionXBlockHandlerTestCase, SubmissionTestMixin):
         response = self.request(xblock, 'submit', self.SUBMISSION, response_format='json')
 
         self.assertTrue(response[0])
+
+    def _submit_for_team_with_teammate_file(self, xblock):
+        """ Submit for a mock team whose submission holds the learner's file and a teammate's file. """
+        self.setup_mock_team(xblock)
+        xblock.runtime._services['teams'] = MockTeamsService(True)  # pylint: disable=protected-access
+        uploads = [
+            api.FileUpload(
+                description=name,
+                name=name,
+                size=100,
+                student_id=student_id,
+                course_id='edX/Enchantment_101/April_1',
+                item_id='item-a',
+                descriptionless=False,
+            ) for name, student_id in (('mine.pdf', 'r5'), ('teammate.pdf', 'r2'))
+        ]
+        xblock.file_manager.get_uploads = Mock(side_effect=lambda team_id: uploads[:1])
+        xblock.file_manager.get_team_uploads = Mock(side_effect=lambda team_id: uploads[1:])
+        with patch(
+            'openassessment.xblock.apis.submissions.submissions_actions.file_upload_api.get_download_url',
+            return_value='https://example.com/file.pdf',
+        ):
+            resp = self.request(xblock, 'submit', self.SUBMISSION, response_format='json')
+        self.assertTrue(resp[0])
+
+    @scenario('data/file_upload_scenario.xml', user_id='Red Five')
+    def test_submitted_view_lists_team_submission_files(self, xblock):
+        self._submit_for_team_with_teammate_file(xblock)
+        # A shared upload that is not part of the submission must not be listed.
+        xblock.file_manager.team_file_descriptors = Mock(return_value=[
+            {'download_url': 'https://example.com/late.pdf', 'description': 'late', 'name': 'late.pdf'},
+        ])
+
+        html = self._render_submitted_view(xblock, 'https://example.com/submitted.pdf', False)
+
+        self.assertIn("Your Team's Submitted Files", html)
+        self.assertNotIn('Your Uploaded Files', html)
+        self.assertNotIn('Files that were uploaded by you:', html)
+        self.assertEqual(html.count('href="https://example.com/submitted.pdf"'), 2)
+        self.assertIn('mine.pdf', html)
+        self.assertIn('teammate.pdf', html)
+        self.assertNotIn('late.pdf', html)
+        self.assertNotIn('has--error', html)
+
+    @scenario('data/file_upload_scenario.xml', user_id='Red Five')
+    def test_submitted_view_alerts_missing_team_file(self, xblock):
+        self._submit_for_team_with_teammate_file(xblock)
+
+        html = self._render_submitted_view(xblock, '', False)
+
+        self.assertIn('These submitted files could not be found: mine.pdf, teammate.pdf.', html)
+        self.assertIn('teammate.pdf (File not found)', html)
+        self.assert_response_pane_in_error(html)
+
+    @scenario('data/basic_scenario.xml', user_id='Red Five')
+    def test_team_submit_refused_when_team_has_active_submission(self, xblock):
+        """
+        A teammate's submit that finished after this one passed the has_submitted check must be
+        found under the lock, and answered like any other repeated submit.
+        """
+        self.setup_mock_team(xblock)
+        item_id = xblock.get_student_item_dict()['item_id']
+        teammate = get_user_model().objects.create(username='teammate')
+        team_submission = team_sub_api.create_submission_for_team(
+            xblock.course_id, item_id, MOCK_TEAM_ID, teammate.id, ['rl', 'r5', 'r2'], {'parts': [{'text': 'first'}]}
+        )
+        team_workflow_api.create_workflow(team_submission['team_submission_uuid'])
+
+        with patch(
+            'openassessment.xblock.apis.submissions.submissions_api.SubmissionAPI.has_submitted',
+            new_callable=PropertyMock,
+            return_value=False,
+        ):
+            resp = self.request(xblock, 'submit', self.SUBMISSION, response_format='json')
+
+        self.assertFalse(resp[0])
+        self.assertEqual(resp[1], 'ENOMULTI')
+        self.assertEqual(len(team_sub_api.get_all_team_submissions(xblock.course_id, item_id)), 1)
+
+    @scenario('data/basic_scenario.xml', user_id='Red Five')
+    def test_team_submit_leaves_nothing_behind_when_workflow_fails(self, xblock):
+        """ The submissions and the workflow are created together or not at all. """
+        self.setup_mock_team(xblock)
+        item_id = xblock.get_student_item_dict()['item_id']
+
+        with patch.object(
+            team_workflow_api, 'create_workflow', side_effect=AssessmentWorkflowInternalError('workflow failed')
+        ):
+            resp = self.request(xblock, 'submit', self.SUBMISSION, response_format='json')
+
+        self.assertFalse(resp[0])
+        self.assertEqual(team_sub_api.get_all_team_submissions(xblock.course_id, item_id), [])
 
     @scenario('data/basic_scenario.xml', user_id='Red Five')
     @patch.object(sub_api, 'create_submission')

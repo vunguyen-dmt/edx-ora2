@@ -383,15 +383,94 @@ describe("OpenAssessment.ResponseView", function() {
                 defer.rejectWith(this, ['ENOMULTI', 'Multiple submissions error']);
             }).promise();
         });
-        spyOn(view, 'load');
+        spyOn(view, 'renderResponseStep').and.returnValue($.Deferred().promise());
         spyOn(view.baseView, 'loadAssessmentModules');
 
         view.response(['Test response 1', 'Test response 2']);
         view.handleSubmitClicked();
 
         // Expect the current and next step to have been reloaded
-        expect(view.load).toHaveBeenCalled();
+        expect(view.renderResponseStep).toHaveBeenCalled();
         expect(view.baseView.loadAssessmentModules).toHaveBeenCalled();
+    });
+
+    describe("after the response is submitted", function() {
+        var editingControls = function() {
+            return $('.step--response .ui-slidable__content').find('input, textarea, select, button');
+        };
+
+        var submitWithRenderResults = function(renderResults) {
+            spyOn(view.baseView, 'loadAssessmentModules');
+            spyOn(server, 'render').and.callFake(function() {
+                var result = renderResults.shift();
+                return $.Deferred(function(defer) {
+                    if (result === 'fail') { defer.reject(); }
+                }).promise();
+            });
+            view.response(['Test response 1', 'Test response 2']);
+            view.handleSubmitClicked();
+        };
+
+        it("disables all editing before the submitted view arrives", function() {
+            spyOn(view, 'setAutoSaveEnabled').and.callThrough();
+            // The submitted view never arrives.
+            submitWithRenderResults(['pending']);
+
+            expect(editingControls().length).toBeGreaterThan(0);
+            editingControls().each(function() {
+                expect($(this).prop('disabled')).toBe(true);
+            });
+            expect($('.file__upload').prop('disabled')).toBe(true);
+            expect($('input[type=file]').prop('disabled')).toBe(true);
+            expect(view.setAutoSaveEnabled).toHaveBeenCalledWith(false);
+        });
+
+        it("disables editing when the server reports an existing submission", function() {
+            spyOn(server, 'submit').and.callFake(function() {
+                return $.Deferred(function(defer) {
+                    defer.rejectWith(this, ['ENOMULTI', 'Multiple submissions error']);
+                }).promise();
+            });
+            submitWithRenderResults(['pending']);
+
+            editingControls().each(function() {
+                expect($(this).prop('disabled')).toBe(true);
+            });
+        });
+
+        it("tries once more when the submitted view fails to load", function() {
+            submitWithRenderResults(['fail', 'pending']);
+
+            expect(server.render.calls.count()).toBe(2);
+            expect($('.step--response .message--warning').length).toBe(0);
+        });
+
+        it("tells the learner to reload when the submitted view fails to load twice", function() {
+            spyOn(view.baseView, 'showLoadError');
+            submitWithRenderResults(['fail', 'fail']);
+
+            expect(server.render.calls.count()).toBe(2);
+            var notice = $('.step--response .message--warning');
+            expect(notice.length).toBe(1);
+            expect(notice.find('.message__title').text()).toBe('Your response has been submitted');
+            expect(notice.find('.message__content').text()).toBe(
+                'This page could not show your submitted response. Reload the page to see it.'
+            );
+            expect(view.baseView.showLoadError).not.toHaveBeenCalled();
+            // The step stays locked.
+            editingControls().each(function() {
+                expect($(this).prop('disabled')).toBe(true);
+            });
+        });
+
+        it("still reports a load error when the step fails to load outside a submit", function() {
+            spyOn(view.baseView, 'showLoadError');
+            spyOn(server, 'render').and.returnValue($.Deferred(function(defer) { defer.reject(); }).promise());
+
+            view.load('usage-id');
+
+            expect(view.baseView.showLoadError).toHaveBeenCalledWith('response');
+        });
     });
 
     it("enables the unsaved work warning when the user changes the response text", function() {

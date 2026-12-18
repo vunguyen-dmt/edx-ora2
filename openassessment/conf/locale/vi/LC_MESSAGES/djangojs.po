@@ -588,3 +588,14 @@ msgstr ""
 #: xblock/static/js/src/studio/oa_edit.js:319
 msgid "error count: "
 msgstr ""
+
+#: xblock/static/js/src/lms/oa_response.js
+msgid "Your response has been submitted"
+msgstr "Câu trả lời của bạn đã được gửi"
+
+#: xblock/static/js/src/lms/oa_response.js
+msgid ""
+"This page could not show your submitted response. Reload the page to see it."
+msgstr ""
+"Trang này không thể hiển thị câu trả lời bạn đã gửi. Hãy tải lại trang để "
+"xem."

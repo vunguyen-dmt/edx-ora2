@@ -47,6 +47,15 @@ class UnsupportedFileTypeException(Exception):
     pass
 
 
+class FileChangeAfterSubmissionException(Exception):
+    """
+    Raised when a learner tries to add or remove files after the response was submitted.
+
+    The submission keeps the storage keys of the files it was created with, so changing
+    the files afterwards would delete or hide the files the graders look at.
+    """
+
+
 class SubmissionFileMissingException(Exception):
     """
     Raised on submit when the saved file metadata references files
