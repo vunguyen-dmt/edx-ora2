@@ -1077,6 +1077,32 @@ class TestOraAggregateDataIntegration(TransactionCacheResetTest):
         self.assertEqual(data[item_id2], {'total': 1, 'peer': 1, 'staff': 0})
         self.assertEqual(data[item_id3], {'total': 1, 'peer': 1, 'staff': 0})
 
+    @patch('openassessment.data.modulestore')
+    @patch('openassessment.data.UsageKey')
+    def test_collect_ora2_responses_leave_out_studio_preview_submissions(self, mock_usage_key, mock_modulestore):
+        mock_usage_key.from_string.side_effect = lambda item_id: item_id
+        mock_modulestore.return_value.has_item.return_value = True
+        mock_modulestore.return_value.get_item.return_value = Mock(teams_enabled=False)
+        item_id = self._other_item(2)
+        self._create_submission({
+            "student_id": STUDENT_ID,
+            "course_id": COURSE_ID,
+            "item_id": item_id,
+            "item_type": "openassessment"
+        }, ['self'])
+        # Studio preview submits under the shared student id "student".
+        self._create_submission({
+            "student_id": "student",
+            "course_id": COURSE_ID,
+            "item_id": item_id,
+            "item_type": "openassessment"
+        }, ['self'])
+
+        data = OraAggregateData.collect_ora2_responses(COURSE_ID)
+
+        self.assertEqual(data[item_id]['total'], 1)
+        self.assertEqual(data[item_id]['self'], 1)
+
     def test_generate_assessment_data_no_submission(self):
         rows = list(OraAggregateData.generate_assessment_data('block_id_goes_here'))
         self.assertEqual(rows, [OrderedDict([

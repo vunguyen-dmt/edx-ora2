@@ -544,6 +544,13 @@ class TestStaffAssessment(CacheResetTest):
         stats = staff_api.get_staff_grading_statistics(course_id, item_id)
         self.assertEqual(stats, {'graded': 1, 'ungraded': 1, 'in-progress': 0})
 
+    def test_grading_statistics_leave_out_studio_preview_submissions(self):
+        # Studio preview submits under the shared student id "student".
+        _, bob = self._create_student_and_submission("bob", "bob's answer")
+        self._create_student_and_submission("student", "Studio preview answer")
+        stats = staff_api.get_staff_grading_statistics(bob['course_id'], bob['item_id'])
+        self.assertEqual(stats, {'graded': 0, 'ungraded': 1, 'in-progress': 0})
+
     @staticmethod
     def _create_student_and_submission(student, answer, date=None, problem_steps=None):
         """

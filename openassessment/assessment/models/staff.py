@@ -9,6 +9,7 @@ import logging
 from django.conf import settings
 from django.db import DatabaseError, models
 from django.utils.timezone import now
+from submissions.models import Submission
 
 from openassessment.assessment.errors import StaffAssessmentInternalError
 
@@ -78,19 +79,29 @@ class StaffWorkflow(models.Model):
         """
         # pylint: disable=unicode-format-string
         timeout = (now() - cls.TIME_LIMIT).strftime("%Y-%m-%d %H:%M:%S")
+        # Studio preview submits under the shared student id "student", which belongs to no user,
+        # so ORA grading (ESG) cannot list those submissions. Leave them out of these counts too.
+        studio_preview_submission_uuids = [
+            str(submission_uuid) for submission_uuid in Submission.objects.filter(
+                student_item__course_id=course_id,
+                student_item__item_id=item_id,
+                student_item__student_id="student",
+            ).values_list("uuid", flat=True)
+        ]
+
         ungraded = cls.objects.filter(
             models.Q(grading_started_at=None) | models.Q(grading_started_at__lte=timeout),
             course_id=course_id, item_id=item_id, grading_completed_at=None, cancelled_at=None
-        ).count()
+        ).exclude(submission_uuid__in=studio_preview_submission_uuids).count()
 
         in_progress = cls.objects.filter(
             course_id=course_id, item_id=item_id, grading_completed_at=None, cancelled_at=None,
             grading_started_at__gt=timeout
-        ).count()
+        ).exclude(submission_uuid__in=studio_preview_submission_uuids).count()
 
         graded = cls.objects.filter(
             course_id=course_id, item_id=item_id, cancelled_at=None
-        ).exclude(grading_completed_at=None).count()
+        ).exclude(grading_completed_at=None).exclude(submission_uuid__in=studio_preview_submission_uuids).count()
 
         return {'ungraded': ungraded, 'in-progress': in_progress, 'graded': graded}
 

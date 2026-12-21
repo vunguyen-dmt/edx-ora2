@@ -911,7 +911,9 @@ class OraAggregateData:
                 else:
                     individual_ora_ids.add(i)
 
-        active_submissions = Submission.objects.select_related('student_item').filter(student_item__item_id__in=available_item_ids, status='A').values('uuid', 'team_submission_id')
+        # Studio preview submits under the shared student id "student", which belongs to no user,
+        # so ORA grading (ESG) cannot list those submissions. Leave them out of these counts too.
+        active_submissions = Submission.objects.select_related('student_item').filter(student_item__item_id__in=available_item_ids, status='A').exclude(student_item__student_id='student').values('uuid', 'team_submission_id')
         active_team_submissions_uuids= set()
         active_individual_submissions_uuids= set()
 
